@@ -40,18 +40,21 @@ var ErrNotFound = errors.New("not found")
 
 // Manifest describes the app to Core. See docs/manifest.md.
 type Manifest struct {
-	Slug        string         `json:"slug"`
-	Name        string         `json:"name"`
-	Description string         `json:"description,omitempty"`
-	Icon        string         `json:"icon,omitempty"`
-	Version     string         `json:"version,omitempty"`
-	URL         string         `json:"url"`
-	PublicURL   string         `json:"public_url,omitempty"`
-	HealthPath  string         `json:"health_path,omitempty"`
-	EnvPrefix   string         `json:"env_prefix,omitempty"`
-	Publishes   []string       `json:"publishes,omitempty"`
-	Subscribes  []Subscription `json:"subscribes,omitempty"`
-	OIDC        *OIDCRequest   `json:"oidc,omitempty"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description,omitempty"`
+	Icon        string `json:"icon,omitempty"`
+	// Category is the shelf the app sits on in a launcher ("Money", "Home",
+	// "Media"…), in the app's own word; empty = no shelf of its own.
+	Category   string         `json:"category,omitempty"`
+	Version    string         `json:"version,omitempty"`
+	URL        string         `json:"url"`
+	PublicURL  string         `json:"public_url,omitempty"`
+	HealthPath string         `json:"health_path,omitempty"`
+	EnvPrefix  string         `json:"env_prefix,omitempty"`
+	Publishes  []string       `json:"publishes,omitempty"`
+	Subscribes []Subscription `json:"subscribes,omitempty"`
+	OIDC       *OIDCRequest   `json:"oidc,omitempty"`
 	// Offers are scopes other apps may use here for a person (see docs/links.md).
 	Offers []Offer `json:"offers,omitempty"`
 	// Uses are what this app does in other apps for a person.
@@ -62,7 +65,22 @@ type Manifest struct {
 	// Portable is what Pocket Move may copy out and bring in for a person
 	// (docs/move.md); Register adds the move:export / move:import offers.
 	Portable *Portable `json:"portable,omitempty"`
+	// Capabilities are what Pocket Search, Day and Hub may ask the app
+	// (docs/capabilities.md): search, day, widget, capture. Register adds the
+	// pocket:* offers.
+	Capabilities
+	// Entities are the kinds of item the app holds and the path that opens
+	// one (docs/refs.md): Core turns pocket://app/kind/id into a web address
+	// and back, for "Linked from" lists and links pasted between apps.
+	Entities []Entity `json:"entities,omitempty"`
+	// SDK is the SDK release the app was built with (SDKVersion); Register
+	// fills it in so Core's fleet view can tell which apps run an older copy.
+	SDK string `json:"sdk,omitempty"`
 }
+
+// SDKVersion names this copy of the SDK. Bump it (date form) whenever the
+// SDK changes behaviour, so Core can show which apps still run an older copy.
+const SDKVersion = "2026.11.29"
 
 // ServiceUse asks Core for people's way into a third-party service, by its
 // catalog type; Core shows it as a link the admin and each person can switch off.
@@ -76,6 +94,9 @@ type Offer struct {
 	Scope       string `json:"scope"`
 	Name        string `json:"name,omitempty"`
 	Description string `json:"description,omitempty"`
+	// Admin: only people who are admins of Core get a token for it (Core
+	// answers admin_only for anyone else). ScopeHomelab is always admin-only.
+	Admin bool `json:"admin,omitempty"`
 }
 
 // Use asks for scopes in another app; Core creates one link per scope.
@@ -166,6 +187,13 @@ type Introspection struct {
 		Slug string `json:"slug"`
 		Name string `json:"name"`
 	} `json:"app,omitempty"`
+	// Client is the AI connection behind a pcu_mcp_ token (Core's MCP
+	// gateway calling the app for an assistant): its client id and the name
+	// the person approved. Nil for every other token.
+	Client *struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	} `json:"client,omitempty"`
 }
 
 // Options tune the client.
@@ -189,6 +217,12 @@ type Options struct {
 	// ServiceStale (default 15 min) so a Core restart doesn't stop the apps.
 	ServiceCache time.Duration
 	ServiceStale time.Duration
+	// SessionGrace keeps a Core session working while Core itself can't be
+	// reached (restart, update): ValidateSession accepts a session Core called
+	// active within this window (default 2 min; negative = fail closed at once).
+	// Core is still asked on every request, so a revocation it answers takes
+	// effect immediately; only an unreachable Core falls back to the window.
+	SessionGrace time.Duration
 	// OIDCFile persists the relying-party client Core creates for the app
 	// (issuer, client id, secret) so sign-in needs no configuration. Defaults
 	// to TokenFile + ".oidc.json" when TokenFile is set.
@@ -212,6 +246,8 @@ type Client struct {
 	oidc       OIDCClient
 	cache      map[string]cached
 	svc        map[string]svcCached
+	sessOK     map[string]time.Time
+	spaces     map[string]spacesCached
 	identityMu sync.Mutex
 	startOnce  sync.Once
 	initOnce   sync.Once
@@ -231,7 +267,7 @@ type cached struct {
 
 // New creates a client. An empty base URL yields a client whose calls return ErrNotConfigured.
 func New(baseURL string, opts Options) *Client {
-	c := &Client{base: strings.TrimRight(baseURL, "/"), opts: opts, http: opts.HTTP, token: opts.Token, cache: map[string]cached{}, svc: map[string]svcCached{}, outboxWake: make(chan struct{}, 1)}
+	c := &Client{base: strings.TrimRight(baseURL, "/"), opts: opts, http: opts.HTTP, token: opts.Token, cache: map[string]cached{}, svc: map[string]svcCached{}, sessOK: map[string]time.Time{}, spaces: map[string]spacesCached{}, outboxWake: make(chan struct{}, 1)}
 	if c.http == nil {
 		c.http = &http.Client{Timeout: 15 * time.Second}
 	}
@@ -243,6 +279,9 @@ func New(baseURL string, opts Options) *Client {
 	}
 	if c.opts.ServiceStale == 0 {
 		c.opts.ServiceStale = 15 * time.Minute
+	}
+	if c.opts.SessionGrace == 0 {
+		c.opts.SessionGrace = 2 * time.Minute
 	}
 	if c.token == "" && opts.TokenFile != "" {
 		if b, err := os.ReadFile(opts.TokenFile); err == nil {
@@ -356,6 +395,8 @@ func (c *Client) Register(ctx context.Context, registrationKey string, m Manifes
 	}
 
 	addPortableOffers(&m)
+	addCapabilityOffers(&m)
+	m.SDK = SDKVersion
 
 	auth := c.Token()
 	if auth == "" {

@@ -70,18 +70,20 @@ const CARD_SAVE: Record<string, MakeTarget> = { event: 'event', place: 'place', 
 function CardView({ card, m, act, mine }: { card: Card; m: Message; act: MsgActions; mine: boolean }) {
   const save = card.kind ? CARD_SAVE[card.kind] : undefined
   const made = m.made?.find(d => d.target === save)
+  const conf = typeof card.fields?.conference === 'string' ? card.fields.conference : (card.kind === 'meeting' ? card.url : '')
   return (
     <div className={`msg-card kind-${card.kind || 'item'}`}>
       {card.image && <img className="msg-card-img" src={card.image} alt="" loading="lazy" referrerPolicy="no-referrer" onError={e => { (e.target as HTMLElement).style.display = 'none' }} />}
       <div className="msg-card-body">
-        <div className="msg-card-app"><span>{card.icon}</span>{appName(card.app)}{card.badge && <span className="badge">{card.badge}</span>}</div>
+        <div className="msg-card-app"><span>{card.icon}</span>{card.app === 'meetings' ? 'Video meeting' : appName(card.app)}{card.badge && <span className="badge">{card.badge}</span>}</div>
         <div className="msg-card-title">{card.title}</div>
         {card.subtitle && <div className="msg-card-sub">{card.subtitle}</div>}
         {card.rating ? <Stars n={card.rating} /> : null}
         {card.lines && card.lines.length > 0 && <ul className="msg-card-lines">{card.lines.slice(0, 8).map((l, i) => <li key={i}>{l}</li>)}</ul>}
         {card.text && <p className="msg-card-text">{card.text}</p>}
         <div className="msg-card-actions">
-          {card.url && mine && <a className="btn xs" href={card.url} target="_blank" rel="noreferrer">Open<Icon name="external" size={12} /></a>}
+          {conf && <a className="btn xs primary" href={conf} target="_blank" rel="noreferrer noopener"><Icon name="video" size={12} />Join video meeting</a>}
+          {card.url && card.url !== conf && mine && <a className="btn xs" href={card.url} target="_blank" rel="noreferrer">Open<Icon name="external" size={12} /></a>}
           {card.url && !mine && card.kind === 'wish' && <a className="btn xs" href={card.url} target="_blank" rel="noreferrer">Shop page<Icon name="external" size={12} /></a>}
           {save && !mine && (made ? <a className="btn xs ok-btn" href={made.url || undefined} target="_blank" rel="noreferrer"><Icon name="check" size={12} />In your {MAKE[save].label.toLowerCase()}s</a>
             : <button type="button" className="btn xs" onClick={() => act.make(m, save)}><Icon name={MAKE[save].icon} size={12} />{save === 'event' ? 'Add to my calendar' : save === 'place' ? 'Save to my places' : save === 'wish' ? 'Add to my wishlist' : 'Add to my tasks'}</button>)}

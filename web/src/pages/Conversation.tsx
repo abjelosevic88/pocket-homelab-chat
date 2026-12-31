@@ -11,10 +11,11 @@ import type { Attachment, Catchup, Conversation as Conv, Made, MakeTarget, Messa
 import { MessageItem, type MsgActions, RichText } from '../components/MessageItem'
 import { Composer, type ComposerHandle } from '../components/Composer'
 import { MakeSheet, PollSheet, ShareSheet, TodoSheet } from '../components/Sheets'
+import { ScheduleMeetingSheet } from '../components/MeetingSheet'
 import { ConvAvatar } from '../components/ConvList'
 import { InfoPanel } from '../components/InfoPanel'
 import { AskButton } from '../components/AskButton'
-import { Confirm, Loading, Modal, useIsMobile, useMediaQuery, useToast } from '../components/ui'
+import { type Anchor, Confirm, Loading, Menu, Modal, rectOf, useIsMobile, useMediaQuery, useToast } from '../components/ui'
 import { Icon } from '../components/icons'
 
 const PAGE = 60
@@ -55,7 +56,21 @@ function Chat({ conv }: { conv: Conv }) {
   const [replyTo, setReplyTo] = useState<Message | null>(null)
   const [editing, setEditing] = useState<Message | null>(null)
   const [make, setMake] = useState<{ m: Message; target: MakeTarget; prefill?: Record<string, unknown> } | null>(null)
-  const [sheet, setSheet] = useState<'share' | 'poll' | 'todo' | null>(null)
+  const [sheet, setSheet] = useState<'share' | 'poll' | 'todo' | 'schedule-meeting' | null>(null)
+  const [meetMenu, setMeetMenu] = useState<Anchor | null>(null)
+  const [meetStatus, setMeetStatus] = useState<{ enabled: boolean; calendar: boolean; detail?: string; calendar_detail?: string } | null>(null)
+  useEffect(() => {
+    api.get<{ enabled: boolean; calendar: boolean; detail?: string; calendar_detail?: string }>(`${V1}/meetings/status`).then(setMeetStatus).catch(() => {})
+  }, [])
+  const startMeeting = async () => {
+    setMeetMenu(null)
+    try {
+      const r = await api.post<{ message: Message; url: string }>(`${V1}/conversations/${conv.id}/meeting`, {})
+      stick.current = 'bottom'
+      upsert(r.message)
+      toast('Video meeting link posted')
+    } catch (e) { toast((e as Error).message, 'err') }
+  }
   const [del, setDel] = useState<Message | null>(null)
   const [photo, setPhoto] = useState<Attachment | null>(null)
   const [info, setInfo] = useState(() => wide && localStorage.getItem('pch-info') === '1')
@@ -286,6 +301,9 @@ function Chat({ conv }: { conv: Conv }) {
           {conv.ai && conv.kind !== 'self' && <button type="button" className="btn ghost sm catchup-btn" onClick={runCatchup} disabled={catchupBusy} title="What did I miss? A short summary by Pocket AI">
             <Icon name="sparkles" size={15} className={catchupBusy ? 'pulse' : ''} />{!mobile && 'Catch up'}
           </button>}
+          {(meetStatus?.enabled || meetStatus?.calendar) && (
+            <button type="button" className="btn ghost icon-only" aria-label="Meeting" title="Start or schedule a meeting" onClick={e => setMeetMenu(meetMenu ? null : rectOf(e.currentTarget))}><Icon name="video" size={17} /></button>
+          )}
           <button type="button" className="btn ghost icon-only" aria-label="Search in this chat" title="Search in this chat" onClick={() => navigate(`/search?conversation=${conv.id}`)}><Icon name="search" size={17} /></button>
           <button type="button" className={`btn ghost icon-only ${info ? 'on' : ''}`} aria-label="Details" title="Details" onClick={toggleInfo}><Icon name="info" size={17} /></button>
           {mobile && <AskButton />}
@@ -325,14 +343,21 @@ function Chat({ conv }: { conv: Conv }) {
         {(below > 0 || newer) && <button type="button" className="to-bottom" onClick={toBottom} aria-label="To the newest messages"><Icon name="arrow-down" size={16} />{below > 0 && <span className="tnum">{below}</span>}</button>}
         {!catchup && unreadAtOpen.current >= 8 && conv.ai && <button type="button" className="catchup-hint" onClick={() => { unreadAtOpen.current = 0; runCatchup() }}><Icon name="sparkles" size={14} />{unreadAtOpen.current} new — summarise?</button>}
         <Composer ref={composer} conv={conv} replyTo={replyTo} editing={editing} onCancelReply={() => setReplyTo(null)} onCancelEdit={() => setEditing(null)}
-          onSend={(text, atts, kind) => send(text, atts, kind)} onEditSave={saveEdit} onShare={() => setSheet('share')} onPoll={() => setSheet('poll')} onTodo={() => setSheet('todo')} />
+          onSend={(text, atts, kind) => send(text, atts, kind)} onEditSave={saveEdit} onShare={() => setSheet('share')} onPoll={() => setSheet('poll')} onTodo={() => setSheet('todo')}
+          onStartMeeting={meetStatus?.enabled ? startMeeting : undefined}
+          onScheduleMeeting={meetStatus?.calendar ? () => setSheet('schedule-meeting') : undefined} />
         {dragging && <div className="drop-hint"><Icon name="upload" size={22} />Drop to send</div>}
       </div>
+      {meetMenu && <Menu anchor={meetMenu} align="right" width={220} onClose={() => setMeetMenu(null)} items={[
+        ...(meetStatus?.enabled ? [{ label: 'Start meeting now', icon: 'video', onSelect: startMeeting }] : []),
+        ...(meetStatus?.calendar ? [{ label: 'Schedule meeting…', icon: 'calendar-plus', onSelect: () => { setMeetMenu(null); setSheet('schedule-meeting') } }] : []),
+      ]} />}
       {info && (wide ? <InfoPanel conv={conv} onClose={toggleInfo} onJump={act.jump} /> : <Modal title="Details" onClose={toggleInfo} size="sm" className="info-modal"><InfoPanel conv={conv} onClose={toggleInfo} onJump={mid => { toggleInfo(); act.jump(mid) }} embedded /></Modal>)}
       {make && <MakeSheet m={make.m} target={make.target} prefill={make.prefill} onClose={() => setMake(null)} onMade={madeOne} />}
       {sheet === 'share' && <ShareSheet conv={conv} onClose={() => setSheet(null)} onShared={m => { setSheet(null); stick.current = 'bottom'; upsert(m) }} />}
       {sheet === 'poll' && <PollSheet onClose={() => setSheet(null)} onSend={async poll => { setSheet(null); send('', [], undefined, { kind: 'poll', poll }) }} />}
       {sheet === 'todo' && <TodoSheet conv={conv} onClose={() => setSheet(null)} onSend={async todo => { setSheet(null); send('', [], undefined, { kind: 'todo', todo }) }} />}
+      {sheet === 'schedule-meeting' && <ScheduleMeetingSheet conv={conv} myId={me} videoAvailable={!!meetStatus?.enabled} onClose={() => setSheet(null)} onScheduled={m => { setSheet(null); stick.current = 'bottom'; upsert(m) }} />}
       {del && <Confirm title="Delete this message?" confirmLabel="Delete for everyone" message="It disappears for everyone in the conversation, with its photos and files." onCancel={() => setDel(null)}
         onConfirm={() => { const m = del; setDel(null); api.del(`${V1}/messages/${m.id}`).catch(e => toast((e as Error).message, 'err')) }} />}
       {photo && <Modal onClose={() => setPhoto(null)} bare className="lightbox">

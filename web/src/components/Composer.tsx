@@ -24,6 +24,8 @@ interface Props {
   onShare: () => void
   onPoll: () => void
   onTodo: () => void
+  onStartMeeting?: () => void
+  onScheduleMeeting?: () => void
 }
 
 const MENTION = /(^|\s)@([\p{L}\p{N}_.-]*)$/u
@@ -38,7 +40,7 @@ async function uploadFile(cid: number, file: Blob, name: string, extra: Record<s
   return j as Attachment
 }
 
-export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ conv, replyTo, editing, onCancelReply, onCancelEdit, onSend, onEditSave, onShare, onPoll, onTodo }, ref) {
+export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ conv, replyTo, editing, onCancelReply, onCancelEdit, onSend, onEditSave, onShare, onPoll, onTodo, onStartMeeting, onScheduleMeeting }, ref) {
   const { settings, user } = useApp()
   const { toast } = useToast()
   const mobile = useIsMobile()
@@ -177,6 +179,11 @@ export const Composer = forwardRef<ComposerHandle, Props>(function Composer({ co
   const plusItems = [
     { label: 'Photo or file', icon: 'paperclip', onSelect: () => fileIn.current?.click() },
     { label: 'Share from your apps…', icon: 'layers', onSelect: onShare },
+    ...(onStartMeeting || onScheduleMeeting ? [
+      'sep' as const,
+      ...(onStartMeeting ? [{ label: 'Start meeting', icon: 'video', onSelect: onStartMeeting }] : []),
+      ...(onScheduleMeeting ? [{ label: 'Schedule meeting…', icon: 'calendar-plus', onSelect: onScheduleMeeting }] : []),
+    ] : []),
     'sep' as const,
     { label: 'Poll', icon: 'poll', onSelect: onPoll },
     { label: 'To-do list', icon: 'check-square', onSelect: onTodo },
